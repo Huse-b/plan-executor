@@ -1,0 +1,16 @@
+node_modules/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Runtime records and generated exports belong on the host, not in Git.
+data/
+exports/
+backups/
+state.json
+state.*.json
+fatloss-plugin-validation.json
+减脂打卡备份-*

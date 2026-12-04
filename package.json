@@ -1,0 +1,38 @@
+{
+  "name": "local-fatloss-checkin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DSH Go 原生的60天饮食、训练打卡与阶段验收插件",
+  "type": "module",
+  "main": "lib/index.js",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Huse-b/plan-executor.git"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:domain": "node --test test/domain.test.mjs"
+  },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "engines": { "dsh": ">=0.2.1-rc.2 <0.3.0-0" },
+  "dshGo": {
+    "v": 1,
+    "title": "60天减脂打卡",
+    "icon": "heart",
+    "wants": [],
+    "contributes": {
+      "composer.actions": [
+        { "id": "open-checkin", "label": "减脂打卡", "icon": "todo" }
+      ],
+      "composer.strip": [
+        { "id": "daily-status", "icon": "heart", "panel": "today" }
+      ],
+      "panels": [
+        { "id": "today", "title": "今日打卡", "icon": "today", "placement": ["chat.panel", "session.tab", "features"] },
+        { "id": "entry", "title": "记录与补卡", "icon": "write", "placement": ["chat.panel", "features"] },
+        { "id": "review", "title": "阶段验收", "icon": "chart", "placement": ["chat.panel", "session.tab", "features"] },
+        { "id": "settings", "title": "计划设置", "icon": "settings", "placement": ["chat.panel", "features"] }
+      ]
+    }
+  }
+}
