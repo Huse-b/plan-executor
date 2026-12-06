@@ -82,3 +82,50 @@ test('csv escapes quotes, newlines and spreadsheet formulas', () => {
   const state = core.saveEntry(started(), '2026-12-02', '2026-12-03', { notes: '=1+1' })
   assert.match(core.csvText(state), /'=1\+1/)
 })
+
+test('cardio type is stored, exported and rejected when unknown', () => {
+  const state = core.saveEntry(started(), '2026-12-02', '2026-12-03', { cardio: '30', cardioType: 'bike' })
+  assert.equal(state.records['2026-12-02'].cardioType, 'bike')
+  assert.match(core.csvText(state), /有氧方式/)
+  assert.match(core.csvText(state), /骑行/)
+  const odd = core.saveEntry(started(), '2026-12-02', '2026-12-03', { cardio: '30', cardioType: '__proto__' })
+  assert.equal(odd.records['2026-12-02'].cardioType, null)
+  const none = core.saveEntry(started(), '2026-12-02', '2026-12-03', { cardio: '30' })
+  assert.equal(none.records['2026-12-02'].cardioType, null)
+})
+
+test('backup reminder starts after seven days and resets on export', () => {
+  const empty = started()
+  assert.equal(core.backupStatus({}, empty, '2026-12-20').due, false)
+  const state = core.saveEntry(empty, '2026-12-02', '2026-12-03', { weight: '158' })
+  assert.equal(core.backupStatus({}, state, '2026-12-08').due, false)
+  assert.equal(core.backupStatus({}, state, '2026-12-09').due, true)
+  assert.equal(core.backupStatus({ lastBackup: '2026-12-09' }, state, '2026-12-15').due, false)
+  assert.equal(core.backupStatus({ lastBackup: '2026-12-09' }, state, '2026-12-16').due, true)
+  assert.equal(core.backupStatus({ lastBackup: 'bad' }, state, '2026-12-09').due, true)
+})
+
+test('meta storage tolerates missing or damaged data', () => {
+  const storage = memory()
+  assert.equal(JSON.stringify(core.loadMeta(storage)), '{}')
+  storage.setItem(core.META_KEY, '{oops'); assert.equal(JSON.stringify(core.loadMeta(storage)), '{}')
+  storage.setItem(core.META_KEY, '[1]'); assert.equal(JSON.stringify(core.loadMeta(storage)), '{}')
+  core.saveMeta(storage, { lastBackup: '2026-12-09' })
+  assert.equal(core.loadMeta(storage).lastBackup, '2026-12-09')
+})
+
+test('chart model needs two weights, includes stage band, keeps target only when in range', () => {
+  let state = started('2026-12-01')
+  assert.equal(core.chartModel(state, '2026-12-05'), null)
+  state = core.saveEntry(state, '2026-12-02', '2026-12-05', { weight: '159' })
+  assert.equal(core.chartModel(state, '2026-12-05'), null)
+  state = core.saveEntry(state, '2026-12-04', '2026-12-05', { weight: '158' })
+  const chart = core.chartModel(state, '2026-12-05')
+  assert.equal(chart.values.length, 2)
+  assert.equal(chart.band.id, 1)
+  assert(chart.lo <= chart.band.low && chart.hi >= chart.band.high)
+  assert.equal(chart.targetInRange, false)
+  state.settings.targetWeight = 157.5
+  assert.equal(core.chartModel(state, '2026-12-05').targetInRange, true)
+  assert.equal(core.chartModel(state, '2027-03-01').band, null)
+})
