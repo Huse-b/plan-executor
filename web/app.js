@@ -71,6 +71,27 @@ function saveEntry(state, date, today, form) {
   if (day.active && clean.training !== null && trainingForDay(day.day).rest) throw new UserError('当天是恢复日，不记训练达标')
   return updateRecord(state, date, today, (record) => Object.assign(record, clean))
 }
+// Partial update used by the quick sheets: only the given keys change, everything else stays.
+function patchRecord(state, date, today, patch) {
+  const clean = {}
+  const has = (key) => Object.hasOwn(patch, key)
+  if (has('weight')) clean.weight = optionalNumber(patch.weight, '晨重', 40, 600)
+  if (has('waist')) clean.waist = optionalNumber(patch.waist, '腰围', 30, 300)
+  if (has('cardio')) clean.cardio = optionalNumber(patch.cardio, '有氧分钟', 0, 600)
+  if (has('strength')) clean.strength = optionalNumber(patch.strength, '力量分钟', 0, 300)
+  if (has('sleep')) clean.sleep = optionalNumber(patch.sleep, '睡眠小时', 0, 24)
+  if (has('cardioType')) clean.cardioType = cardioLabel(patch.cardioType) ? patch.cardioType : null
+  for (const key of ['diet', 'training']) {
+    if (!has(key)) continue
+    const v = patch[key]
+    clean[key] = typeof v === 'string' ? triState(v) : v === true || v === false ? v : null
+  }
+  if (clean.training !== undefined && clean.training !== null) {
+    const day = planPosition(state, date)
+    if (day.active && trainingForDay(day.day).rest) throw new UserError('当天是恢复日，不记训练')
+  }
+  return updateRecord(state, date, today, (record) => Object.assign(record, clean))
+}
 function saveSettings(state, form) {
   if (!validDate(form.startDate)) throw new UserError('请选择有效的开始日期')
   const baselineWeight = optionalNumber(form.baselineWeight, '起点体重', 40, 600)
@@ -158,7 +179,7 @@ function summaryReport(state, id, today) {
   ].join('\n')
 }
 
-const FatlossCore = { STORAGE_KEY, META_KEY, CARDIO_TYPES, cardioLabel, loadMeta, saveMeta, backupStatus, chartModel, UserError, blankRecord, defaultState, validateState, loadState, saveState, updateRecord, saveEntry, saveSettings, saveReview, parseBackup, csvText, summaryReport, planPosition }
+const FatlossCore = { patchRecord, todayISO, addDays, trainingForDay, STORAGE_KEY, META_KEY, CARDIO_TYPES, cardioLabel, loadMeta, saveMeta, backupStatus, chartModel, UserError, blankRecord, defaultState, validateState, loadState, saveState, updateRecord, saveEntry, saveSettings, saveReview, parseBackup, csvText, summaryReport, planPosition }
 if (typeof globalThis !== 'undefined') globalThis.FatlossCore = FatlossCore
 
 // ---------- UI ----------
@@ -185,6 +206,8 @@ function startUI() {
   const loadError = loaded.error
   let tab = 'today'
   let entryDate = todayISO()
+  let editing = false
+  let sheet = null
   let stageId = null
   let toastTimer
 
@@ -222,29 +245,50 @@ function startUI() {
     const week = weekInfo(date)
     const previewDay = pos.active ? pos.day : 1
     const training = trainingForDay(previewDay)
+    const mealDefs = mealsForDay(previewDay)
+    const mealsDone = mealDefs.filter((m) => rec.meals?.[m.id]).length
     let html = ''
     const backup = backupStatus(meta, state, date)
-    if (backup.due) html += `<div class="note">${backup.last ? `距上次备份已${backup.days}天` : `还没有导出过备份，最早的记录已有${backup.days}天`}。清理浏览器数据或换手机会丢记录。<div class="row"><button data-export="json">现在导出备份</button></div></div>`
-    if (!state.settings.startDate) html += `<div class="card tint"><h2>开始你的60天计划</h2><p>先设置开始日期和起点体重。下面是第1天预览，尚未开始计时或打卡。</p><button data-tab="settings" class="primary">设置开始日期</button></div>`
-    else if (!pos.active) html += `<div class="note">${pos.day < 1 ? `计划将于${esc(state.settings.startDate)}开始。现在可以浏览预览。` : '60天周期已结束，可查看验收和历史记录。'}</div>`
-    html += `<h1>${esc(date)}${pos.active ? ` · 第${pos.day}天` : ''}</h1>`
-    if (pos.active) html += `<progress max="60" value="${pos.day}"></progress><p class="cap">${esc(pos.stage.title)} · 第${pos.day} / 60天，第${pos.stage.end}天验收；起点${state.settings.baselineWeight}斤，冲刺${state.settings.targetWeight}斤</p>`
-    html += `<div class="metrics"><div><span>今日晨重</span><b>${esc(fmtNum(rec.weight, '斤'))}</b></div><div><span>近7天平均</span><b>${week.average === null ? '待记录' : esc(fmtNum(week.average, '斤'))}</b><small>${week.count}/7次，至少4次才计算</small></div></div>`
-    if (pos.active) html += `<div class="row"><button class="primary" data-edit-today>填写今日记录</button><button data-tab="entry">查看历史</button></div>`
-    const meals = mealsForDay(previewDay).map((m) => `<li><button class="meal${rec.meals?.[m.id] ? ' done' : ''}" ${pos.active ? `data-meal="${m.id}"` : 'disabled'}><b>${rec.meals?.[m.id] ? '✓ ' : ''}${esc(m.label)} · ${esc(m.time)}</b><span>${esc(m.text)}</span></button></li>`).join('')
-    html += `<div class="card"><h2>${pos.active ? '今日饮食' : '第1天饮食预览'}</h2><p class="cap">约1700—1800千卡；米饭、肉鱼、蔬菜为熟重净重，燕麦为干重。</p><ul>${meals}</ul><p class="cap">${pos.active ? '点每餐可切换标记；全天饮食达标由你单独确认。' : '开计划后，点每餐可标记。'}</p></div>`
-    if (pos.active) html += `<div class="row"><button data-quick="diet">${rec.diet === true ? '饮食达标 ✓' : '记饮食达标'}</button>${training.rest ? '' : `<button data-quick="training">${rec.training === true ? '训练完成 ✓' : '记训练完成'}</button>`}</div>`
-    html += `<div class="card"><h2>${pos.active ? '今日训练 · 19:30前后' : '第1天训练预览'}</h2><p><b>${esc(training.label)}</b></p><p class="cap">饭后约1—2小时、胃部舒适时开始。大部分有氧保持呼吸加快但能说完整句子。</p>`
-    if (training.strength) {
-      const sets = previewDay <= 7 ? '各1组，适应后2组' : previewDay <= 28 ? '各2组' : previewDay <= 42 ? '先各1—2组，适应新增频率' : '前三项2—3组，其余2组'
-      html += details('徒手动作与要点', `<p class="cap">${sets}。组间休息45—90秒，留2—3次余力，同肌群一般间隔约48小时。</p>${kv(EXERCISES)}`)
+    if (backup.due) html += `<div class="note">${backup.last ? `距上次备份已${backup.days}天` : `最早的记录已有${backup.days}天，还没导出过备份`}。<button data-export="json">导出备份</button></div>`
+    if (!state.settings.startDate) return html + `<div class="hero"><h1>60天减脂打卡</h1><p>先定一个开始日期和起点体重，之后每天只需要三步：记体重、按餐吃饭、完成训练。</p><button class="primary big" data-tab="more">开始设置</button></div>` + previewHtml(training, mealDefs, previewDay)
+    if (!pos.active) html += `<div class="note">${pos.day < 1 ? `计划将于${esc(state.settings.startDate)}开始，现在是预览。` : '60天已结束，可在「更多」里查看验收。'}</div>`
+    html += `<div class="head"><div><h1>${pos.active ? `第${pos.day}天` : esc(date)}</h1><p class="cap">${esc(date.slice(5))}${pos.active ? ` · ${esc(pos.stage.title)} · 共60天` : ''}</p></div>${pos.active ? `<progress max="60" value="${pos.day}"></progress>` : ''}</div>`
+    if (!pos.active) return html + previewHtml(training, mealDefs, previewDay)
+    const weightSub = isNum(rec.weight) ? (week.average === null ? '已记录' : `近7天平均 ${fmtNum(week.average)}斤`) : (week.average === null ? '点这里记今早体重' : `近7天平均 ${fmtNum(week.average)}斤`)
+    const aerSub = isNum(rec.cardio) && rec.cardio > 0 ? `${cardioLabel(rec.cardioType) || '有氧'}${rec.cardio}分钟` : ''
+    const trainSub = training.rest ? '今天休息，轻松散步即可' : rec.training === true ? `已完成${aerSub ? ` · ${aerSub}` : ''}` : rec.training === false ? '未达标，可点这里修改' : training.label
+    html += `<div class="tasks">
+      <button class="task${isNum(rec.weight) ? ' done' : ''}" data-sheet="weight"><i>${isNum(rec.weight) ? '✓' : ''}</i><span><b>体重${isNum(rec.weight) ? ` ${esc(fmtNum(rec.weight))}斤` : ''}</b><small>${esc(weightSub)}</small></span></button>
+      <button class="task${rec.diet === true ? ' done' : ''}" data-sheet="diet"><i>${rec.diet === true ? '✓' : ''}</i><span><b>饮食 ${mealsDone}/4餐</b><small>${rec.diet === true ? '今天饮食达标' : mealsDone ? '吃完后点这里确认全天达标' : '点这里看今天的菜单'}</small></span></button>
+      <button class="task${rec.training === true ? ' done' : ''}${training.rest ? ' rest' : ''}" data-sheet="training"><i>${rec.training === true ? '✓' : training.rest ? '·' : ''}</i><span><b>训练</b><small>${esc(trainSub)}</small></span></button>
+    </div>`
+    const due = STAGES.filter((st) => pos.day >= st.end && !state.reviews[String(st.id)]).at(-1)
+    if (due) html += `<div class="note">阶段${due.id}可以验收了。<button data-tab="more">去验收</button></div>`
+    return html
+  }
+  function previewHtml(training, mealDefs, day) {
+    const meals = mealDefs.map((m) => `<li><b>${esc(m.label)} · ${esc(m.time)}</b><span>${esc(m.text)}</span></li>`).join('')
+    return `<div class="card"><h2>第${day}天预览 · 饮食</h2><ul class="plain">${meals}</ul></div><div class="card"><h2>训练</h2><p><b>${esc(training.label)}</b></p></div>`
+  }
+  function sheetHtml() {
+    if (!sheet) return ''
+    const date = todayISO()
+    const pos = planPosition(state, date)
+    const rec = { ...blankRecord(), ...(state.records[date] || {}) }
+    const training = trainingForDay(pos.day)
+    let body = ''
+    if (sheet === 'weight') body = `<h2>今早体重</h2><form data-sheet-form="weight"><label>斤（秤显示公斤就乘2）<input name="weight" type="number" inputmode="decimal" step="0.1" min="40" max="600" value="${esc(rec.weight ?? '')}" autofocus></label><div class="row"><button type="button" data-sheet-close>取消</button><button class="primary" type="submit">保存</button></div></form>`
+    else if (sheet === 'diet') {
+      const meals = mealsForDay(pos.day).map((m) => `<li><button class="meal${rec.meals?.[m.id] ? ' done' : ''}" data-meal="${m.id}"><b>${rec.meals?.[m.id] ? '✓ ' : ''}${esc(m.label)} · ${esc(m.time)}</b><span>${esc(m.text)}</span></button></li>`).join('')
+      body = `<h2>今日饮食</h2><p class="cap">点每餐标记。约1700—1800千卡，米饭、肉鱼、蔬菜按熟重称，燕麦按干重。</p><ul>${meals}</ul><div class="row"><button class="${rec.diet === true ? 'primary' : ''}" data-diet-toggle>${rec.diet === true ? '✓ 全天饮食达标' : '确认全天饮食达标'}</button></div><div class="row"><button data-sheet-close>完成</button></div>`
+    } else if (sheet === 'training') {
+      const rest = training.rest
+      const types = Object.entries(CARDIO_TYPES).map(([k, v]) => `<label class="pill"><input type="radio" name="cardioType" value="${k}"${(rec.cardioType || 'walk') === k ? ' checked' : ''}><span>${v}</span></label>`).join('')
+      const exTitle = training.strength ? details('今天的力量动作', `<p class="cap">${pos.day <= 7 ? '各1组，适应后2组' : pos.day <= 28 ? '各2组' : pos.day <= 42 ? '先各1—2组，适应新增频率' : '前三项2—3组，其余2组'}。组间休息45—90秒，留2—3次余力。</p>${kv(EXERCISES)}`) : ''
+      const swap = details('有氧怎么选', `<p class="cap">先快走5分钟，结束慢走5分钟，能说完整句子的强度。骑行只在快走日替换，膝盖不适就改回快走。</p>${kv(CARDIO_STEPS)}`)
+      body = `<h2>今日训练</h2><p><b>${esc(training.label)}</b></p>${exTitle}${swap}` + (rest ? '<p class="cap">今天是恢复日，只做轻松散步或慢骑，不记训练达标。</p><div class="row"><button data-sheet-close>知道了</button></div>' : `<form data-sheet-form="training"><div class="pills">${types}</div><label>有效有氧（分钟，红灯停车不算）<input name="cardio" type="number" inputmode="numeric" min="0" max="600" step="1" value="${esc(rec.cardio ?? '')}" placeholder="没做有氧可留空"></label><div class="row"><button type="button" data-sheet-close>取消</button><button class="primary" type="submit">${rec.training === true ? '更新训练' : '完成训练'}</button></div>${rec.training === true ? '<button type="button" data-training-undo class="linkish">改为未完成</button>' : ''}</form>`)
     }
-    html += details('跑走、爬楼与骑行怎么替换', `<p>每次先快走5分钟，结束慢走5分钟。骑行、跑走或爬楼任选，起步先选一种，腿累时用快走。</p>${kv(CARDIO_STEPS)}<p class="cap">骑行只在快走日替换，力量日仍先做力量；恢复日只做轻松慢骑或散步。只把蹬踏的分钟记入「有效有氧」，红灯和停车不算。膝盖不适就改回快走。跑走和爬楼一阶一步，稳定完成、次日无不适再进阶。</p>`) + '</div>'
-    if (pos.active) {
-      const due = STAGES.filter((s) => pos.day >= s.end && !state.reviews[String(s.id)]).at(-1)
-      if (due) html += `<div class="note">阶段${due.id}可以验收了。打开「验收」，补充腰围、体能与恢复情况。</div>`
-    }
-    return html + `<p class="cap">记录只保存在这台手机的浏览器里；训练与体重参考均可按恢复调整。</p>`
+    return `<div class="scrim" data-sheet-close></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${body}</div>`
   }
 
   function chartHtml(c) {
@@ -264,23 +308,54 @@ function startUI() {
     return `<div class="card"><h2>最近晨重</h2><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="最近晨重折线图">${band}${target}<polyline points="${line}" fill="none" stroke="currentColor" stroke-width="2"/>${dots}${axis}</svg><p class="cap">${esc(notes.join('；'))}。</p></div>`
   }
 
+  function dayLine(d) {
+    const r = state.records[d] || {}
+    const pos = planPosition(state, d)
+    const yn = (v, yes, no) => v === true ? yes : v === false ? no : '—'
+    const aer = isNum(r.cardio) && r.cardio > 0 ? `${cardioLabel(r.cardioType) || '有氧'}${r.cardio}分` : ''
+    return { head: `${d.slice(5)}${pos.active ? ` · 第${pos.day}天` : ''}`, brief: [isNum(r.weight) ? `${fmtNum(r.weight)}斤` : '', aer].filter(Boolean).join(' · ') || '无体重和有氧', yn, r, pos }
+  }
+  function historyHtml() {
+    const today = todayISO()
+    let html = '<h1>历史记录</h1>'
+    const dates = Object.keys(state.records).filter((d) => d <= today).sort().reverse().slice(0, 30)
+    if (!dates.length) return html + '<p class="cap">还没有记录。在「今日」页打卡后，这里会按日期列出。</p>' + `<div class="row"><button class="primary" data-edit-date="${today}">补记一天</button></div>`
+    html += `<div class="row"><button data-edit-date="${today}">补记或修改一天</button></div><div class="history">`
+    for (const [index, d] of dates.entries()) {
+      const { head, brief, yn, r } = dayLine(d)
+      const rows = [['体重', isNum(r.weight) ? `${fmtNum(r.weight)}斤` : '未记录'], ['饮食', yn(r.diet, '达标', '未达标')], ['训练', yn(r.training, '完成', '未达标')],
+        ['有氧', isNum(r.cardio) ? `${cardioLabel(r.cardioType) || '有氧'} ${r.cardio}分钟` : '未记录']]
+      if (isNum(r.waist)) rows.push(['腰围', `${fmtNum(r.waist)}厘米`])
+      if (isNum(r.strength)) rows.push(['力量', `${r.strength}分钟`])
+      if (isNum(r.sleep)) rows.push(['睡眠', `${r.sleep}小时`])
+      const meals = ['breakfast', 'lunch', 'snack', 'dinner'].filter((m) => r.meals?.[m]).map((m) => ({ breakfast: '早', lunch: '午', snack: '加', dinner: '晚' })[m]).join('')
+      if (meals) rows.push(['已标餐次', meals])
+      html += `<details${index === 0 ? ' open' : ''}><summary><span>${esc(head)}</span><span class="cap">${esc(brief)}</span></summary>${kv(rows)}${r.notes ? `<p class="cap">备注：${esc(r.notes)}</p>` : ''}<button data-edit-date="${d}">修改这一天</button></details>`
+    }
+    html += '</div>'
+    const chart = chartModel(state, today)
+    return chart ? html + details('体重曲线', chartHtml(chart)) : html
+  }
   function entryHtml() {
+    if (!editing) return historyHtml()
     const today = todayISO()
     const pos = planPosition(state, entryDate)
     const rec = { ...blankRecord(), ...(state.records[entryDate] || {}) }
     const training = pos.active ? trainingForDay(pos.day) : null
-    let html = `<h1>记录与补卡</h1><p class="cap">选择日期后填写。空白表示未记录；公斤体重请乘2后填入斤。</p><label>选择日期<input type="date" id="entryDate" value="${esc(entryDate)}" max="${today}"></label>`
-    html += `<div class="card tint"><h2>${esc(entryDate)}${pos.active ? ` · 第${pos.day}天` : ''}</h2><p class="cap">${training ? `原计划：${esc(training.label)}` : '这一天不在计划内，请先在设置中开始计划。'}</p></div>`
+    let html = `<div class="row"><button data-back-history>← 返回历史</button></div><h1>补记</h1><label>日期<input type="date" id="entryDate" value="${esc(entryDate)}" max="${today}"></label>`
+    html += `<p class="cap">${esc(entryDate)}${pos.active ? ` · 第${pos.day}天` : ''}。${training ? `原计划：${esc(training.label)}` : '这一天不在计划内，请先在设置中开始计划。'}</p>`
     if (pos.active && entryDate <= today) {
-      html += `<form id="entryForm"><h2>填写该日数据</h2>${num('晨重（斤）', 'weight', rec.weight, 40, 600, 0.1)}${num('腰围（厘米，每周一次即可）', 'waist', rec.waist, 30, 300, 0.1)}${choice('全天饮食', 'diet', rec.diet)}${training.rest ? '<p class="cap">当天为计划恢复日，训练不计执行率分母。</p>' : choice('当天训练', 'training', rec.training)}${num('有效有氧（分钟）', 'cardio', rec.cardio, 0, 600, 1)}<label>有氧方式<select name="cardioType"><option value="">未记录</option>${Object.entries(CARDIO_TYPES).map(([k, v]) => `<option value="${k}"${rec.cardioType === k ? ' selected' : ''}>${v}</option>`).join('')}</select></label>${num('力量训练（分钟）', 'strength', rec.strength, 0, 300, 1)}${num('睡眠（小时）', 'sleep', rec.sleep, 0, 24, 0.5)}<label>备注：额外饮食、饥饿或不适<textarea name="notes" maxlength="160" rows="3">${esc(rec.notes)}</textarea></label><button class="primary" type="submit">保存这一天</button></form>`
+      const aerobic = `${num('有氧分钟', 'cardio', rec.cardio, 0, 600, 1)}<label>有氧方式<select name="cardioType"><option value="">未记录</option>${Object.entries(CARDIO_TYPES).map(([k, v]) => `<option value="${k}"${rec.cardioType === k ? ' selected' : ''}>${v}</option>`).join('')}</select></label>`
+      const more = details('更多：腰围、力量、睡眠、备注', `${num('腰围（厘米）', 'waist', rec.waist, 30, 300, 0.1)}${num('力量训练（分钟）', 'strength', rec.strength, 0, 300, 1)}${num('睡眠（小时）', 'sleep', rec.sleep, 0, 24, 0.5)}<label>备注<textarea name="notes" maxlength="160" rows="2">${esc(rec.notes)}</textarea></label>`)
+      html += `<form id="entryForm">${num('晨重（斤，公斤乘2）', 'weight', rec.weight, 40, 600, 0.1)}${choice('饮食', 'diet', rec.diet)}${training.rest ? '<p class="cap">当天是恢复日，不记训练。</p>' : choice('训练', 'training', rec.training)}${aerobic}${more}<button class="primary" type="submit">保存</button></form>`
     }
-    const chart = chartModel(state, today)
-    if (chart) html += chartHtml(chart)
-    const dates = Object.keys(state.records).sort().reverse().slice(0, 14)
-    html += '<h2>最近记录</h2>' + (dates.length ? `<ul>${dates.map((d) => { const r = state.records[d]; return `<li><button class="meal" data-date="${d}"><b>${esc(d)}</b><span>${esc(fmtNum(r.weight, '斤'))} · 饮食${r.diet === true ? '达标' : r.diet === false ? '未达标' : '未记'} · 训练${r.training === true ? '完成' : r.training === false ? '未达标' : '未记'}${isNum(r.cardio) && r.cardio > 0 ? ` · ${esc(cardioLabel(r.cardioType) || '有氧')}${r.cardio}分` : ''}</span></button></li>` }).join('')}</ul>` : '<p class="cap">还没有记录。保存第一次打卡后会显示在这里。</p>')
     return html
   }
 
+  function moreHtml() {
+    const items = [['review', '阶段验收', '第14、28、42、60天的复盘'], ['settings', '计划设置与备份', '开始日期、体重、导出和恢复']]
+    return `<h1>更多</h1><ul>${items.map(([id, t, d]) => `<li><button class="meal" data-tab="${id}"><b>${t}</b><span>${d}</span></button></li>`).join('')}</ul>`
+  }
   function reviewHtml() {
     const today = todayISO()
     const id = selectedStage()
@@ -307,10 +382,13 @@ function startUI() {
     return `<h1>计划设置</h1><form id="settingsForm"><label>开始日期${locked ? '（已有记录，已锁定）' : ''}<input type="date" name="startDate" value="${esc(s.startDate || todayISO())}"${locked ? ' readonly' : ''}></label>${num('起点平均体重（斤）', 'baselineWeight', s.baselineWeight, 40, 600, 0.1)}${num('冲刺目标体重（斤）', 'targetWeight', s.targetWeight, 40, 600, 0.1)}${num('起点腰围（厘米，可选）', 'baselineWaist', s.baselineWaist, 30, 300, 0.1)}<button class="primary" type="submit">${s.startDate ? '保存设置' : '保存并开始计划'}</button></form><div class="card"><h2>你的计划</h2>${kv([['日摄入起点', '约1700—1800千卡'], ['蛋白质', '至少约110克'], ['前28天', '有氧为主＋每周2次短力量'], ['后32天', '增加到每周3次力量'], ['验收日', '第14、28、42、60天']])}</div><div class="card"><h2>数据与备份</h2><p class="cap">记录只存在这个浏览器里。换手机、清理浏览器数据前，请先导出备份。</p><p class="cap">上次导出：${meta.lastBackup ? esc(meta.lastBackup) : '还没有'}。持久存储：${{ granted: '已开启', not: '未开启，空间紧张时浏览器可能清理数据', unsupported: '此浏览器不支持', unknown: '检查中' }[persisted]}。</p><div class="row"><button data-export="json">导出备份</button><button data-export="csv">导出CSV</button></div><label>从备份恢复<input type="file" id="importFile" accept="application/json,.json"></label><p class="cap">支持本网页和 DSH Go 插件导出的备份。恢复会覆盖当前记录，请先导出一份。</p></div>`
   }
 
+  const backLink = () => '<div class="row"><button data-tab="more">← 返回更多</button></div>'
   function render() {
-    const views = { today: todayHtml, entry: entryHtml, review: reviewHtml, settings: settingsHtml }
-    app.innerHTML = (loadError ? `<div class="note bad">本机记录读取失败：${esc(loadError)}。原始数据没有被改动，保存已暂停。请到「设置」导出或联系排查。</div>` : '') + views[tab]()
-    document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab))
+    const views = { today: todayHtml, entry: entryHtml, more: moreHtml, review: () => backLink() + reviewHtml(), settings: () => backLink() + settingsHtml() }
+    const navTab = tab === 'review' || tab === 'settings' ? 'more' : tab
+    app.innerHTML = (loadError ? `<div class="note bad">本机记录读取失败：${esc(loadError)}。原始数据没有被改动，保存已暂停。请到「设置」导出或联系排查。</div>` : '') + views[tab]() + sheetHtml()
+    document.body.classList.toggle('sheet-open', Boolean(sheet))
+    document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === navTab))
   }
   function formValues(form) { return Object.fromEntries(new FormData(form).entries()) }
   function download(name, text, type) {
@@ -324,16 +402,15 @@ function startUI() {
     if (!el) return
     const today = todayISO()
     if (el.id === 'reload') location.reload()
-    else if (el.dataset.tab) { tab = el.dataset.tab; render(); window.scrollTo(0, 0) }
-    else if (el.hasAttribute('data-edit-today')) { entryDate = today; tab = 'entry'; render(); window.scrollTo(0, 0) }
+    else if (el.dataset.sheet) { sheet = el.dataset.sheet; render() }
+    else if (el.hasAttribute('data-sheet-close')) { sheet = null; render() }
+    else if (el.hasAttribute('data-diet-toggle')) guard(() => { const done = state.records[today]?.diet !== true; persist(patchRecord(state, today, today, { diet: done })); toast(done ? '今天饮食已达标' : '已取消达标') })
+    else if (el.hasAttribute('data-training-undo')) guard(() => { persist(patchRecord(state, today, today, { training: false })); sheet = null; toast('已改为未完成') })
+    else if (el.dataset.tab) { tab = el.dataset.tab; editing = false; sheet = null; render(); window.scrollTo(0, 0) }
+    else if (el.hasAttribute('data-edit-today')) { entryDate = today; editing = true; tab = 'entry'; render(); window.scrollTo(0, 0) }
+    else if (el.dataset.editDate) { entryDate = el.dataset.editDate; editing = true; render(); window.scrollTo(0, 0) }
+    else if (el.hasAttribute('data-back-history')) { editing = false; render(); window.scrollTo(0, 0) }
     else if (el.dataset.meal) guard(() => { const done = !state.records[today]?.meals?.[el.dataset.meal]; persist(updateRecord(state, today, today, (r) => { r.meals[el.dataset.meal] = done })) ; toast(done ? '已标记这餐，全天达标请单独确认' : '已取消这餐标记') })
-    else if (el.dataset.quick) guard(() => {
-      const key = el.dataset.quick
-      if (key === 'training' && trainingForDay(planPosition(state, today).day)?.rest) throw new UserError('今天是恢复日，不记训练')
-      const done = state.records[today]?.[key] !== true
-      persist(updateRecord(state, today, today, (r) => { r[key] = done })); toast(done ? '已记录' : '已改为未达标，可在记录中修改')
-    })
-    else if (el.dataset.date) { entryDate = el.dataset.date; render(); window.scrollTo(0, 0) }
     else if (el.dataset.stage) { stageId = Number(el.dataset.stage); render() }
     else if (el.dataset.copyReview) {
       const text = summaryReport(state, Number(el.dataset.copyReview), today)
@@ -345,7 +422,9 @@ function startUI() {
     event.preventDefault()
     const form = event.target
     const today = todayISO()
-    if (form.id === 'entryForm') guard(() => { persist(saveEntry(state, entryDate, today, formValues(form))); toast(`${entryDate}记录已保存`) })
+    if (form.dataset.sheetForm === 'weight') guard(() => { const v = formValues(form); persist(patchRecord(state, today, today, { weight: v.weight })); sheet = null; toast('体重已保存') })
+    else if (form.dataset.sheetForm === 'training') guard(() => { const v = formValues(form); persist(patchRecord(state, today, today, { training: true, cardio: v.cardio, cardioType: v.cardio === '' ? null : v.cardioType })); sheet = null; toast('训练已记录') })
+    else if (form.id === 'entryForm') guard(() => { persist(saveEntry(state, entryDate, today, formValues(form))); editing = false; toast(`${entryDate}记录已保存`) })
     else if (form.id === 'settingsForm') guard(() => { persist(saveSettings(state, formValues(form))); tab = 'today'; toast('计划设置已保存') })
     else if (form.id === 'reviewForm') guard(() => { const v = formValues(form); persist(saveReview(state, today, v)); toast(`阶段${v.stage}验收已保存`) })
   })

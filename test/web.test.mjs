@@ -129,3 +129,27 @@ test('chart model needs two weights, includes stage band, keeps target only when
   assert.equal(core.chartModel(state, '2026-12-05').targetInRange, true)
   assert.equal(core.chartModel(state, '2027-03-01').band, null)
 })
+
+test('patchRecord changes only the given fields and keeps meals, notes and other values', () => {
+  let state = started('2026-12-01')
+  state = core.saveEntry(state, '2026-12-02', '2026-12-03', { weight: '158', notes: '外食', sleep: '7', diet: 'yes' })
+  state = core.updateRecord(state, '2026-12-02', '2026-12-03', (r) => { r.meals.lunch = true })
+  const next = core.patchRecord(state, '2026-12-02', '2026-12-03', { training: true, cardio: '80', cardioType: 'bike' })
+  const r = next.records['2026-12-02']
+  assert.equal(r.weight, 158); assert.equal(r.notes, '外食'); assert.equal(r.sleep, 7)
+  assert.equal(r.diet, true); assert.equal(r.meals.lunch, true)
+  assert.equal(r.training, true); assert.equal(r.cardio, 80); assert.equal(r.cardioType, 'bike')
+  const cleared = core.patchRecord(next, '2026-12-02', '2026-12-03', { cardio: '', cardioType: null })
+  assert.equal(cleared.records['2026-12-02'].cardio, null)
+  assert.equal(cleared.records['2026-12-02'].cardioType, null)
+})
+
+test('patchRecord validates and refuses training on rest day or outside the plan', () => {
+  const state = started('2026-12-01')
+  assert.throws(() => core.patchRecord(state, '2026-12-07', '2026-12-07', { training: true }), /恢复日/)
+  assert.throws(() => core.patchRecord(state, '2026-12-02', '2026-12-03', { weight: '9' }), /晨重/)
+  assert.throws(() => core.patchRecord(state, '2026-12-05', '2026-12-03', { weight: '158' }), /已到日期/)
+  assert.throws(() => core.patchRecord(state, '2026-11-30', '2026-12-03', { weight: '158' }), /60天计划内/)
+  assert.equal(core.patchRecord(state, '2026-12-02', '2026-12-03', { diet: 'no' }).records['2026-12-02'].diet, false)
+  assert.equal(Object.keys(state.records).length, 0)
+})
