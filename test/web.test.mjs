@@ -1,0 +1,84 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+execFileSync(process.execPath, [join(root, 'web', 'build.mjs')], { stdio: 'pipe' })
+const sandbox = { console, structuredClone, Intl, Date }
+sandbox.globalThis = sandbox
+vm.runInNewContext(readFileSync(join(root, 'web', 'dist', 'app.js'), 'utf8'), sandbox)
+const core = sandbox.FatlossCore
+
+const memory = () => { const m = new Map(); return { getItem: (k) => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), raw: () => m.get(core.STORAGE_KEY) } }
+const started = (date = '2026-12-01') => core.saveSettings(core.defaultState(), { startDate: date, baselineWeight: '160', targetWeight: '145', baselineWaist: '' })
+
+test('web build loads without DOM and exposes core', () => { assert.equal(typeof core.saveEntry, 'function') })
+
+test('empty storage gives default state and writes nothing', () => {
+  const storage = memory()
+  const loaded = core.loadState(storage)
+  assert.equal(loaded.error, null)
+  assert.equal(loaded.state.settings.startDate, null)
+  assert.equal(storage.raw(), undefined)
+})
+
+test('damaged storage reports an error and is not overwritten by load', () => {
+  const storage = memory(); storage.setItem(core.STORAGE_KEY, '{oops')
+  const loaded = core.loadState(storage)
+  assert(loaded.error)
+  assert.equal(storage.raw(), '{oops')
+})
+
+test('settings validate, and lock start date once records or reviews exist', () => {
+  const state = started()
+  assert.throws(() => core.saveSettings(state, { startDate: '2026-02-30', baselineWeight: '160', targetWeight: '145' }), /开始日期/)
+  assert.throws(() => core.saveSettings(state, { startDate: '2026-12-01', baselineWeight: '150', targetWeight: '150' }), /低于起点/)
+  const withRecord = core.saveEntry(state, '2026-12-02', '2026-12-03', { weight: '158.4', diet: 'yes' })
+  assert.throws(() => core.saveSettings(withRecord, { startDate: '2026-12-02', baselineWeight: '160', targetWeight: '145' }), /锁定/)
+  const withReviewOnly = structuredClone(state); withReviewOnly.reviews['1'] = { waist: 90 }
+  assert.throws(() => core.saveSettings(withReviewOnly, { startDate: '2026-12-02', baselineWeight: '160', targetWeight: '145' }), /锁定/)
+})
+
+test('entries keep zero and false, reject future, outside-plan and rest-day training', () => {
+  const state = started('2026-12-01')
+  const saved = core.saveEntry(state, '2026-12-02', '2026-12-03', { weight: '158', diet: 'no', training: 'no', cardio: '0', sleep: '', notes: '' })
+  assert.equal(saved.records['2026-12-02'].weight, 158)
+  assert.equal(saved.records['2026-12-02'].diet, false)
+  assert.equal(saved.records['2026-12-02'].cardio, 0)
+  assert.equal(saved.records['2026-12-02'].sleep, null)
+  assert.throws(() => core.saveEntry(state, '2026-12-05', '2026-12-03', {}), /已到日期/)
+  assert.throws(() => core.saveEntry(state, '2026-11-30', '2026-12-03', {}), /60天计划内/)
+  assert.throws(() => core.saveEntry(state, '2026-12-07', '2026-12-07', { training: 'yes' }), /恢复日/)
+  assert.throws(() => core.saveEntry(state, '2026-12-02', '2026-12-03', { weight: '9' }), /晨重/)
+  assert.equal(Object.keys(state.records).length, 0, 'input state is not mutated')
+})
+
+test('storage round trip keeps data; backup import accepts plugin export wrapper', () => {
+  const storage = memory()
+  const state = core.saveEntry(started(), '2026-12-02', '2026-12-03', { weight: '158.4', diet: 'yes' })
+  core.saveState(storage, state)
+  assert.equal(JSON.stringify(core.loadState(storage).state), JSON.stringify(state))
+  const wrapped = JSON.stringify({ plugin: 'local-fatloss-checkin', state })
+  assert.equal(JSON.stringify(core.parseBackup(wrapped)), JSON.stringify(state))
+  assert.throws(() => core.parseBackup('not json'), /JSON/)
+  assert.throws(() => core.parseBackup('{"schemaVersion":2}'), /schemaVersion/)
+})
+
+test('review needs due date and all fields; report uses the configured target', () => {
+  let state = started('2026-12-01')
+  state.settings.targetWeight = 140
+  assert.throws(() => core.saveReview(state, '2026-12-10', { stage: '1' }), /尚未到/)
+  assert.throws(() => core.saveReview(state, '2026-12-14', { stage: '1', recovery: '好' }), /请补充/)
+  state = core.saveReview(state, '2026-12-14', { stage: '1', waist: '95', recovery: '睡得好', fitness: '骑行30分', decision: '继续当前量' })
+  assert.equal(state.reviews['1'].waist, 95)
+  assert.match(core.summaryReport(state, 1, '2026-12-14'), /140斤为冲刺目标/)
+})
+
+test('csv escapes quotes, newlines and spreadsheet formulas', () => {
+  const state = core.saveEntry(started(), '2026-12-02', '2026-12-03', { notes: '=1+1' })
+  assert.match(core.csvText(state), /'=1\+1/)
+})

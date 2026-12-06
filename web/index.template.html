@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#167F84">
+<meta name="color-scheme" content="light dark">
+<title>60天减脂打卡</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>/*CSS*/</style>
+</head>
+<body>
+<main id="app"></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<nav aria-label="主导航">
+  <button data-tab="today">今日</button>
+  <button data-tab="entry">记录</button>
+  <button data-tab="review">验收</button>
+  <button data-tab="settings">设置</button>
+</nav>
+<script src="app.js"></script>
+<script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {})</script>
+</body>
+</html>

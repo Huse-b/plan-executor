@@ -14,3 +14,4 @@ state.json
 state.*.json
 fatloss-plugin-validation.json
 减脂打卡备份-*
+web/dist/
